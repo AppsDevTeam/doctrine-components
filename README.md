@@ -90,6 +90,8 @@ The init method is used to specify default filters and order. You have to always
 
 Similarly you can use `order` callback for setting the query object order.
 
+A filter (or `initSelect()`, `order`) must not change the value of a query parameter set before it - `createQueryBuilder()` throws `LogicException`. A query has one parameter of a given name, so the earlier filter would silently restrict by the later filter's value (a security filter by the account of the account filter). Reading another filter's parameter and setting the same value again is allowed. Name parameters of hand-written filters uniquely, e.g. by `getUniqueParamName()`; `by()` does it itself.
+
 ### Method `by` and `orderBy`
 
 Method `by` is a shortcut for creating `filter` callbacks. It offers some useful features:

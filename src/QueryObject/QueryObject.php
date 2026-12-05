@@ -24,6 +24,7 @@ use Doctrine\ORM\QueryBuilder;
 use Exception;
 use Generator;
 use Iterator;
+use LogicException;
 use Nette\Utils\Arrays;
 use Nette\Utils\Strings;
 use ReflectionClass;
@@ -559,8 +560,10 @@ abstract class QueryObject implements QueryObjectInterface
 		$this->join = [];
 
 		// we need to use a reference to allow adding a filter inside another filter
-		foreach ($this->filter as &$_filter) {
+		foreach ($this->filter as $_name => &$_filter) {
+			$parameters = $this->getParameterValues($qb);
 			$_filter->call($this, $qb);
+			$this->assertParametersKept($qb, $parameters, 'Filter "' . $_name . '"');
 		}
 		unset ($_filter);
 
@@ -584,12 +587,47 @@ abstract class QueryObject implements QueryObjectInterface
 		}
 
 		if ($withSelectAndOrder) {
+			$parameters = $this->getParameterValues($qb);
 			$this->initSelect($qb);
+			$this->assertParametersKept($qb, $parameters, 'initSelect()');
 
+			$parameters = $this->getParameterValues($qb);
 			$this->order?->call($this, $qb);
+			$this->assertParametersKept($qb, $parameters, 'Order');
 		}
 
 		return $qb;
+	}
+
+	/**
+	 * @return array<string, mixed>
+	 */
+	private function getParameterValues(QueryBuilder $qb): array
+	{
+		$values = [];
+		foreach ($qb->getParameters() as $_parameter) {
+			$values[$_parameter->getName()] = $_parameter->getValue();
+		}
+
+		return $values;
+	}
+
+	/**
+	 * Filtr nesmí změnit hodnotu parametru, který nastavil filtr před ním. Dotaz má jeden
+	 * parametr daného názvu a setParameter() existující přepíše, takže by dřívější filtr tiše
+	 * omezoval podle hodnoty pozdějšího - u bezpečnostního filtru to pustí cizí data. Číst
+	 * parametr jiného filtru se smí, znovu nastavit stejnou hodnotu taky.
+	 *
+	 * @param array<string, mixed> $parameters
+	 */
+	private function assertParametersKept(QueryBuilder $qb, array $parameters, string $source): void
+	{
+		foreach ($parameters as $_name => $_value) {
+			$parameter = $qb->getParameter($_name);
+			if (!$parameter || $parameter->getValue() !== $_value) {
+				throw new LogicException($source . ' of ' . static::class . ' changed the value of query parameter "' . $_name . '" set before it. Use a unique parameter name (see getUniqueParamName()).');
+			}
+		}
 	}
 
 	/*********
