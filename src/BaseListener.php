@@ -23,10 +23,10 @@ abstract class BaseListener implements EventSubscriber
 	/** @var callable[] */
 	private array $postFlush = [];
 
-	/** @var callable[] */
+	/** @var object[] entity, kterým se po změně ve flushi přepočítá changeset */
 	protected array $entitiesToCompute = [];
 
-	/** @var callable[] */
+	/** @var object[] entity, kterým se po změně ve flushi přepočítá changeset */
 	protected array $entitiesToRecompute = [];
 
 	public abstract function getSubscribedEvents();
