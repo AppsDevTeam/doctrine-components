@@ -2,7 +2,7 @@
 
 namespace ADT\DoctrineComponents\QueryObject;
 
-use ADT\DoctrineComponents\IEntity;
+use ADT\DoctrineComponents\Entities\Entity;
 use ADT\DoctrineComponents\QueryObject\QueryObjectByMode;
 use ADT\DoctrineComponents\QueryObject\QueryObjectInterface;
 use ADT\DoctrineComponents\QueryObject\ResultSet;
@@ -109,7 +109,7 @@ abstract class QueryObject implements QueryObjectInterface
 	 *********************/
 
 	/**
-	 * @param int|int[]|IEntity|IEntity[]|[]|null $id
+	 * @param int|int[]|Entity|Entity[]|null $id
 	 * @return static
 	 */
 	public function byId($id): static
@@ -144,7 +144,7 @@ abstract class QueryObject implements QueryObjectInterface
 	}
 
 	/**
-	 * @param int|int[]|IEntity|IEntity[] $id
+	 * @param int|int[]|Entity|Entity[] $id
 	 */
 	final public function orById($id): static
 	{
@@ -472,7 +472,7 @@ abstract class QueryObject implements QueryObjectInterface
 	}
 
 	/**
-	 * @param array{string: string}|string $field
+	 * @param array<string, string>|string $field
 	 * @param string|null $order
 	 * @return $this
 	 */
@@ -901,7 +901,7 @@ abstract class QueryObject implements QueryObjectInterface
 
 	/**
 	 * @param EntityManagerInterface $em
-	 * @param IEntity[] $rootEntities Jeden typ entit, např. 10x User.
+	 * @param Entity[] $rootEntities Jeden typ entit, např. 10x User.
 	 * @param string[] $fieldNames Názvy relací v hlavní entitě. Pro zanoření použij '.'. Např. [ 'address' ].
 	 * @throws ReflectionException
 	 * @throws Exception
@@ -941,7 +941,7 @@ abstract class QueryObject implements QueryObjectInterface
 			$firstRootEntity = $rootEntities[0];
 		}
 
-		if (!is_object($firstRootEntity) || !($firstRootEntity instanceof IEntity)) {
+		if (!is_object($firstRootEntity) || !($firstRootEntity instanceof Entity)) {
 			// a není to entita, rychle pryč
 			return;
 		}
