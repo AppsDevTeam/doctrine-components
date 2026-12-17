@@ -563,6 +563,30 @@ extensions does not matter.
 Put on traits only what belongs to the trait's columns in every project. Constraints that
 depend on the project (e.g. uniqueness per account) stay on the entity.
 
+## Rollback after a failed flush
+
+`flush()` runs in a transaction of its own. When it fails, it rolls back the whole transaction,
+including the ones the caller opened - otherwise they would stay open forever in a long-running
+consumer and nothing would ever be committed. The usual pattern
+
+```php
+$em->beginTransaction();
+try {
+	// ...
+	$em->flush();
+	$em->commit();
+} catch (Throwable $e) {
+	$em->rollback();
+	throw $e;
+}
+```
+
+therefore calls `rollback()` when there is no transaction left. After a failed flush `rollback()`
+does nothing until the next `beginTransaction()`, so the exception of the flush is not replaced
+by `NoActiveTransaction` of DBAL (with the real cause missing in the log). `rollback()` without
+a transaction and without a failed flush still throws. The `afterRollback()` callbacks run once,
+when the flush fails.
+
 ## Orphan removal safeguards
 
 Two listeners that keep a flush from failing after `orphanRemoval: true` (typically with
