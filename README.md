@@ -447,32 +447,6 @@ Works on PostgreSQL (`SET TIME ZONE`) and MySQL (`SET time_zone`). On MySQL it a
 `TIMESTAMP` columns, and named zones such as `Europe/Prague` need the time zone tables loaded
 (`mysql_tzinfo_to_sql`); an offset such as `+01:00` always works.
 
-## Killing sessions before migrations
-
-`dbal:kill-sessions` kills the other sessions of the connection's database user. A deploy runs
-it in a maintenance window right before the migrations (recipe of
-[adt/docker-deployer](https://github.com/AppsDevTeam/docker-deployer), target
-`migrations-kill-sessions`): DDL on a Galera cluster conflicts with the metadata locks held by
-the running application - even a plain `SELECT` in an open transaction holds one - and
-an `ALTER TABLE ... ADD FOREIGN KEY` on a table in use can crash a node.
-
-```neon
-services:
-	- ADT\DoctrineComponents\Console\KillSessionsCommand
-```
-
-- `--wait=N` first waits up to N seconds until no session of the user is busy (a running
-  statement or an open transaction), so that a consumer finishes its job instead of losing it
-  half-way; then the idle sessions are killed. Without the `PROCESS` privilege open transactions
-  are not visible (`information_schema.INNODB_TRX`) and only running statements are waited for.
-- `KILL` sent through ProxySQL does not reach the backend, so on Galera the command connects
-  directly to the node the proxy writes to (`@@wsrep_node_address` + `@@port`, asked through
-  the proxy) with the same credentials. Without Galera it uses the connection itself.
-- Only the sessions of the same user are killed, which needs no extra privilege. Sessions of
-  other users (people with their own accounts, backups) stay.
-- Killed in three rounds a second apart: ProxySQL retries a killed autocommit statement on
-  a new connection (`mysql-query_retries_on_failure`), which would hold the locks again.
-
 ## Expand and contract migrations
 
 A deploy runs the migrations first and switches the release only afterwards, so until the
@@ -562,6 +536,30 @@ extensions does not matter.
 
 Put on traits only what belongs to the trait's columns in every project. Constraints that
 depend on the project (e.g. uniqueness per account) stay on the entity.
+
+## Rollback after a failed flush
+
+`flush()` runs in a transaction of its own. When it fails, it rolls back the whole transaction,
+including the ones the caller opened - otherwise they would stay open forever in a long-running
+consumer and nothing would ever be committed. The usual pattern
+
+```php
+$em->beginTransaction();
+try {
+	// ...
+	$em->flush();
+	$em->commit();
+} catch (Throwable $e) {
+	$em->rollback();
+	throw $e;
+}
+```
+
+therefore calls `rollback()` when there is no transaction left. After a failed flush `rollback()`
+does nothing until the next `beginTransaction()`, so the exception of the flush is not replaced
+by `NoActiveTransaction` of DBAL (with the real cause missing in the log). `rollback()` without
+a transaction and without a failed flush still throws. The `afterRollback()` callbacks run once,
+when the flush fails.
 
 ## Orphan removal safeguards
 

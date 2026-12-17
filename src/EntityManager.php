@@ -22,6 +22,12 @@ class EntityManager extends EntityManagerDecorator implements TransactionCallbac
 	/** @var array<callable> */
 	private array $afterRollbackCallbacks = [];
 
+	/**
+	 * Spadlý flush() vrátil celou transakci, i tu, kterou otevřel volající (rollbackAfterFailedFlush()).
+	 * Jeho rollback() v catch pak nemá co vracet, viz rollback().
+	 */
+	private bool $rolledBackByFailedFlush = false;
+
 	/** @var array<string, string> rozhraní => třída entity (findEntityClassByInterface) */
 	private array $entityClassByInterface = [];
 
@@ -52,8 +58,22 @@ class EntityManager extends EntityManagerDecorator implements TransactionCallbac
 		$this->runTransactionCallbacks($this->afterCommitCallbacks);
 	}
 
+	public function beginTransaction(): void
+	{
+		$this->rolledBackByFailedFlush = false;
+
+		parent::beginTransaction();
+	}
+
 	public function rollback(): void
 	{
+		// Volající vrací v catch svou transakci, kterou už vrátil spadlý flush(). DBAL by vyhodil
+		// NoActiveTransaction a ten by přebil původní výjimku flushe - v logu by nebyla skutečná příčina.
+		// Rollback bez transakce a bez spadlého flushe je dál chyba.
+		if ($this->rolledBackByFailedFlush && !$this->getConnection()->isTransactionActive()) {
+			return;
+		}
+
 		parent::rollback();
 
 		$this->runTransactionCallbacks($this->afterRollbackCallbacks);
@@ -121,6 +141,8 @@ class EntityManager extends EntityManagerDecorator implements TransactionCallbac
 			// Closing the connection resets it; DBAL reconnects lazily on next use.
 			$connection->close();
 		}
+
+		$this->rolledBackByFailedFlush = true;
 
 		// we roll back on the connection directly, so rollback() above has not run
 		$this->runTransactionCallbacks($this->afterRollbackCallbacks);
