@@ -9,6 +9,7 @@ use ADT\DoctrineComponents\Tests\Fixtures\By\Device;
 use ADT\DoctrineComponents\Tests\Fixtures\By\Log;
 use ADT\DoctrineComponents\Tests\Fixtures\By\LogQuery;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\ORM\EntityManager;
 use Doctrine\ORM\Mapping\UnderscoreNamingStrategy;
 use Doctrine\ORM\ORMSetup;
@@ -22,15 +23,25 @@ use PHPUnit\Framework\TestCase;
  * hodnotu s celočíselným sloupcem (invalid input syntax for type integer). Hodnoty filtru
  * přitom chodí z gridů jako text, takže "obsahuje 200" nebo "rovná se abc" nad stavovým kódem
  * musí projít na každé platformě.
+ *
+ * LIKE porovnává bez ohledu na velikost písmen jako MySQL s kolací *_ci, PostgreSQL ne.
  */
-final class QueryObjectByTest extends TestCase
+class QueryObjectByTest extends TestCase
 {
-	private EntityManager $em;
+	protected EntityManager $em;
+
+	protected function getConnectionParams(): array
+	{
+		return ['driver' => 'pdo_sqlite', 'memory' => true];
+	}
 
 	protected function setUp(): void
 	{
-		$this->em = $this->createEntityManager(['driver' => 'pdo_sqlite', 'memory' => true]);
-		(new SchemaTool($this->em))->createSchema($this->em->getMetadataFactory()->getAllMetadata());
+		$this->em = $this->createEntityManager($this->getConnectionParams());
+		$schemaTool = new SchemaTool($this->em);
+		$metadata = $this->em->getMetadataFactory()->getAllMetadata();
+		$schemaTool->dropSchema($metadata);
+		$schemaTool->createSchema($metadata);
 
 		$device = new Device();
 		$device->number = 1234;
@@ -51,7 +62,7 @@ final class QueryObjectByTest extends TestCase
 	public function testLikeOnIntegerColumnComparesItsText(): void
 	{
 		$query = $this->query()->by('code', '20', QueryObjectByMode::NOT_CONTAINS);
-		$this->assertStringContainsString("CONCAT(e.code, '') NOT LIKE", $this->getDql($query));
+		$this->assertStringContainsString($this->like("CONCAT(e.code, '')", negate: true), $this->getDql($query));
 		$this->assertSame([400, 401, 404, 500], $this->codes($query));
 
 		$this->assertSame([400, 401, 404], $this->codes($this->query()->by('code', '4', QueryObjectByMode::STARTS_WITH)));
@@ -63,7 +74,7 @@ final class QueryObjectByTest extends TestCase
 	{
 		$query = $this->query()->by('device.number', '12', QueryObjectByMode::STARTS_WITH);
 
-		$this->assertStringContainsString("CONCAT(device.number, '') LIKE", $this->getDql($query));
+		$this->assertStringContainsString($this->like("CONCAT(device.number, '')"), $this->getDql($query));
 		$this->assertSame([401], $this->codes($query));
 	}
 
@@ -72,8 +83,49 @@ final class QueryObjectByTest extends TestCase
 		// obalený sloupec by v MySQL přišel o index u "začíná na"
 		$query = $this->query()->by('url', '/orders/4', QueryObjectByMode::STARTS_WITH);
 
-		$this->assertStringContainsString('e.url LIKE', $this->getDql($query));
+		$this->assertStringContainsString($this->like('e.url'), $this->getDql($query));
 		$this->assertSame([400, 401, 404], $this->codes($query));
+	}
+
+	public function testLikeIgnoresCase(): void
+	{
+		$this->assertSame([400, 401, 404], $this->codes($this->query()->by('url', '/ORDERS/4', QueryObjectByMode::STARTS_WITH)));
+		$this->assertSame([401], $this->codes($this->query()->by('url', 'Rs/401', QueryObjectByMode::ENDS_WITH)));
+		$this->assertSame([200], $this->codes($this->query()->by('url', 'ERS/2', QueryObjectByMode::CONTAINS)));
+		$this->assertSame([200, 500, null], $this->codes($this->query()->by('url', 'ERS/4', QueryObjectByMode::NOT_CONTAINS)));
+	}
+
+	public function testFulltextOutsideMysqlSearchesEveryWordWithLike(): void
+	{
+		$query = $this->query()->searchFulltext('url', 'ORDERS 40');
+
+		$this->assertStringNotContainsString('MATCH_AGAINST', $this->getDql($query));
+		$this->assertSame([400, 401, 404], $this->codes($query));
+	}
+
+	public function testPostgreSqlLikeLowersBothSides(): void
+	{
+		$query = (new LogQuery($this->createEntityManager(['driver' => 'pdo_pgsql', 'serverVersion' => '18'])))
+			->by(['url', 'code'], 'X', QueryObjectByMode::CONTAINS)
+			->by('url', 'Y', QueryObjectByMode::NOT_CONTAINS);
+		$dql = $this->getDql($query);
+
+		$this->assertStringContainsString('LOWER(e.url) LIKE LOWER(:by_url)', $dql);
+		$this->assertStringContainsString("LOWER(CONCAT(e.code, '')) LIKE LOWER(:by_code)", $dql);
+		$this->assertStringContainsString('LOWER(e.url) NOT LIKE LOWER(:by_url_', $dql);
+	}
+
+	public function testMysqlLikeStaysPlain(): void
+	{
+		$query = (new LogQuery($this->createEntityManager(['driver' => 'pdo_mysql', 'serverVersion' => '8.4'])))
+			->by('url', 'X', QueryObjectByMode::STARTS_WITH)
+			->searchFulltext('url', 'ab orders');
+		$dql = $this->getDql($query);
+
+		$this->assertStringNotContainsString('LOWER(', $dql);
+		$this->assertStringContainsString('e.url LIKE :by_url', $dql);
+		$this->assertStringContainsString('e.url LIKE :searchFulltext_url_0', $dql);
+		$this->assertStringContainsString('MATCH_AGAINST(e.url)', $dql);
 	}
 
 	public function testEqualityWithValueThatCannotBeInIntegerColumn(): void
@@ -97,13 +149,18 @@ final class QueryObjectByTest extends TestCase
 
 	public function testRangeFollowsColumnType(): void
 	{
-		// smallint unsigned: 0..65535
+		// smallint unsigned: 0..65535, na PostgreSQL bez unsigned -32768..32767
+		[$min, $max] = $this->em->getConnection()->getDatabasePlatform() instanceof PostgreSQLPlatform
+			? [-32768, 32767]
+			: [0, 65535];
+
 		$this->assertSame(6, $this->query()->by('priority', '0')->count());
 		$this->assertSame(0, $this->query()->by('priority', '-1')->count());
-		$this->assertSame(0, $this->query()->by('priority', '65535')->count());
-		$this->assertSame(0, $this->query()->by('priority', '65536')->count());
-		$this->assertStringContainsString('1 = 0', $this->getDql($this->query()->by('priority', '65536')));
-		$this->assertStringNotContainsString('1 = 0', $this->getDql($this->query()->by('priority', '65535')));
+		$this->assertSame(0, $this->query()->by('priority', (string) $max)->count());
+		$this->assertSame(0, $this->query()->by('priority', (string) ($max + 1))->count());
+		$this->assertStringContainsString('1 = 0', $this->getDql($this->query()->by('priority', (string) ($min - 1))));
+		$this->assertStringContainsString('1 = 0', $this->getDql($this->query()->by('priority', (string) ($max + 1))));
+		$this->assertStringNotContainsString('1 = 0', $this->getDql($this->query()->by('priority', (string) $max)));
 	}
 
 	public function testValidIntegerStringStillMatches(): void
@@ -123,6 +180,15 @@ final class QueryObjectByTest extends TestCase
 	private function codes(LogQuery $query): array
 	{
 		return array_map(fn(Log $log) => $log->code, $query->fetch());
+	}
+
+	private function like(string $column, bool $negate = false): string
+	{
+		$operator = $negate ? 'NOT LIKE' : 'LIKE';
+
+		return $this->em->getConnection()->getDatabasePlatform() instanceof PostgreSQLPlatform
+			? "LOWER($column) $operator LOWER("
+			: "$column $operator :";
 	}
 
 	private function getDql(LogQuery $query): string

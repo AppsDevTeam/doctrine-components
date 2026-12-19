@@ -2,13 +2,17 @@
 
 namespace ADT\DoctrineComponents\QueryObject\Filters;
 
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\ORM\QueryBuilder;
 
 trait SearchFulltextFilterTrait
 {
 	/**
-	 * Searches a column with a FULLTEXT index (MySQL only). The value is split into words,
+	 * Searches a column with a FULLTEXT index (MySQL). The value is split into words,
 	 * all of them have to match (AND) and each of them matches from the beginning of a word.
+	 *
+	 * Other platforms (PostgreSQL) have no MATCH ... AGAINST, every word is searched with
+	 * a case-insensitive LIKE '%word%' there.
 	 *
 	 * Requires the match_against DQL function to be registered, eg.:
 	 * customStringFunctions:
@@ -30,11 +34,13 @@ trait SearchFulltextFilterTrait
 			$columnName = $this->getJoinedEntityColumnName($this->addColumnPrefix($column));
 			$paramName = 'searchFulltext_' . str_replace('.', '_', $column);
 
+			$isMysql = $this->getEntityManager()->getConnection()->getDatabasePlatform() instanceof AbstractMySQLPlatform;
+
 			$fulltextWords = [];
 			foreach ($words as $index => $word) {
 				// words shorter than the minimum token size are not in the FULLTEXT index
-				if (mb_strlen($word) < $this->getFulltextMinWordLength()) {
-					$qb->andWhere("$columnName LIKE :{$paramName}_$index")
+				if (!$isMysql || mb_strlen($word) < $this->getFulltextMinWordLength()) {
+					$qb->andWhere($this->getLikeCondition($columnName, "{$paramName}_$index"))
 						->setParameter($paramName . '_' . $index, '%' . $word . '%');
 				} else {
 					$fulltextWords[] = '+' . $word . '*';

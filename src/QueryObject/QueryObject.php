@@ -9,6 +9,7 @@ use ADT\DoctrineComponents\QueryObject\ResultSet;
 use ArrayIterator;
 use Closure;
 use Doctrine;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Types\IntegerType;
 use Doctrine\DBAL\Types\PhpIntegerMappingType;
 use Doctrine\DBAL\Types\SmallIntType;
@@ -177,6 +178,23 @@ abstract class QueryObject implements QueryObjectInterface
 		return $this;
 	}
 
+	/**
+	 * DQL podmínka `LIKE` bez ohledu na velikost písmen na každé platformě.
+	 */
+	final protected function getLikeCondition(string $column, string $paramName, bool $negate = false): string
+	{
+		$operator = $negate ? 'NOT LIKE' : 'LIKE';
+
+		// PostgreSQL porovnává LIKE s ohledem na velikost písmen, MySQL s kolací *_ci ne. LOWER()
+		// jen na PostgreSQL: v MySQL by obalený sloupec přišel o index u "začíná na". Hodnota se
+		// zmenšuje v databázi, ne v PHP - lower() databáze se podle kolace může lišit od mb_strtolower().
+		if ($this->em->getConnection()->getDatabasePlatform() instanceof PostgreSQLPlatform) {
+			return "LOWER($column) $operator LOWER(:$paramName)";
+		}
+
+		return "$column $operator :$paramName";
+	}
+
 	final public function disableDefaultOrder(): static
 	{
 		$this->order = null;
@@ -282,22 +300,22 @@ abstract class QueryObject implements QueryObjectInterface
 
 						case QueryObjectByMode::STARTS_WITH:
 							$value = "$value%";
-							$condition = "$likeColumn LIKE :$paramName";
+							$condition = $this->getLikeCondition($likeColumn, $paramName);
 							break;
 
 						case QueryObjectByMode::ENDS_WITH:
 							$value = "%$value";
-							$condition = "$likeColumn LIKE :$paramName";
+							$condition = $this->getLikeCondition($likeColumn, $paramName);
 							break;
 
 						case QueryObjectByMode::CONTAINS:
 							$value = "%$value%";
-							$condition = "$likeColumn LIKE :$paramName";
+							$condition = $this->getLikeCondition($likeColumn, $paramName);
 							break;
 
 						case QueryObjectByMode::NOT_CONTAINS:
 							$value = "%$value%";
-							$condition = "$likeColumn NOT LIKE :$paramName";
+							$condition = $this->getLikeCondition($likeColumn, $paramName, negate: true);
 							break;
 
 						case QueryObjectByMode::IS_NULL:
@@ -432,9 +450,12 @@ abstract class QueryObject implements QueryObjectInterface
 			default => 64,
 		};
 
+		// PostgreSQL unsigned nezná, DBAL volbu ignoruje a sloupec je se znaménkem
+		$unsigned = $field['unsigned'] && !$this->em->getConnection()->getDatabasePlatform() instanceof PostgreSQLPlatform;
+
 		if ($bits === 64) {
 			$range = [];
-		} elseif ($field['unsigned']) {
+		} elseif ($unsigned) {
 			$range = ['min_range' => 0, 'max_range' => 2 ** $bits - 1];
 		} else {
 			$range = ['min_range' => -(2 ** ($bits - 1)), 'max_range' => 2 ** ($bits - 1) - 1];
