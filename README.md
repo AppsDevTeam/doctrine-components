@@ -104,7 +104,9 @@ Method `by` is a shortcut for creating `filter` callbacks. It offers some useful
 
 - `LIKE` modes (`STARTS_WITH`, `ENDS_WITH`, `CONTAINS`, `NOT_CONTAINS`) on a field that is not a string or text (integer, date, JSON, ...) compare its text: the column is wrapped in `CONCAT(column, '')`. PostgreSQL does not compare `LIKE` with a number (`operator does not exist: integer ~~ unknown`); MySQL converts it implicitly, so its results do not change.
 
-- `EQUALS`, `NOT_EQUALS`, `IN_ARRAY` and `NOT_IN_ARRAY` on an integer field drop values that cannot be in it (text, decimals, numbers out of the column's range, `unsigned` respected). PostgreSQL would fail on them (`invalid input syntax for type integer`) and MySQL would convert text to `0`. With nothing left, `EQUALS`/`IN_ARRAY` match nothing and `NOT_EQUALS`/`NOT_IN_ARRAY` match every non-null value.
+- `LIKE` modes are case-insensitive on every platform. MySQL with a `*_ci` collation already compares that way and the condition stays plain `column LIKE :value`, so `STARTS_WITH` keeps using an index. PostgreSQL compares `LIKE` case-sensitively, there the condition is `LOWER(column) LIKE LOWER(:value)`; to index `STARTS_WITH` create an expression index, eg. `CREATE INDEX ... ON table (LOWER(column) text_pattern_ops)`. Only the case is ignored - unlike an accent insensitive MySQL collation, PostgreSQL still tells `e` from `é`. `EQUALS` and `IN_ARRAY` stay case-sensitive on PostgreSQL. Use `getLikeCondition()` in your own filters to get the same behaviour.
+
+- `EQUALS`, `NOT_EQUALS`, `IN_ARRAY` and `NOT_IN_ARRAY` on an integer field drop values that cannot be in it (text, decimals, numbers out of the column's range, `unsigned` respected on MySQL - PostgreSQL has no unsigned columns). PostgreSQL would fail on them (`invalid input syntax for type integer`) and MySQL would convert text to `0`. With nothing left, `EQUALS`/`IN_ARRAY` match nothing and `NOT_EQUALS`/`NOT_IN_ARRAY` match every non-null value.
 
 - Both apply only when the column resolves to a mapped field of the entity (dot notation through associations included); anything else (an alias from a manual join, an association) is left as it is.
 
@@ -375,6 +377,8 @@ protected function getFulltextMinWordLength(): int
 ```
 
 Diacritics are handled by the collation of the column, use an accent insensitive one (eg. `utf8mb4_0900_ai_ci`).
+
+Other platforms (PostgreSQL) have no `MATCH ... AGAINST`: every word is searched with a case-insensitive `LIKE '%word%'` instead (all words still have to match, also inside a word), the `match_against` function is not needed there.
 
 A column path over relations works as well, the join is added automatically:
 
